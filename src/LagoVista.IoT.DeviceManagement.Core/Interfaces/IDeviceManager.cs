@@ -129,6 +129,7 @@ namespace LagoVista.IoT.DeviceManagement.Core
         Task<InvokeResult<Device>> GetDeviceByDeviceIdAsync(DeviceRepository deviceRepo, string deviceId, EntityHeader org, EntityHeader user, bool populateMetaData = false);
 
         Task<InvokeResult<Device>> AddDeviceAsync(DeviceRepository deviceRepo, Device device, bool reassign, EntityHeader org, EntityHeader user);
+        Task<InvokeResult<Device>> ReplaceDeviceForUserAsync(DeviceRepository deviceRepo, Device device, string expectedDeviceId, string expectedOwnerId, EntityHeader org, EntityHeader user);
         
         /// <summary>
         /// Delete the device id by the generated device id.

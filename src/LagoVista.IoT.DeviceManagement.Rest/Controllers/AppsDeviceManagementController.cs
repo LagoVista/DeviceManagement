@@ -15,6 +15,7 @@ using LagoVista.IoT.Logging.Loggers;
 using LagoVista.IoT.Web.Common.Attributes;
 using LagoVista.IoT.Web.Common.Controllers;
 using LagoVista.UserAdmin.Interfaces.Managers;
+using LagoVista.UserAdmin.Interfaces.Repos.Orgs;
 using LagoVista.UserAdmin.Models.Users;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -35,13 +36,17 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
         private IDeviceManager _deviceManager;
         private IOrganizationManager _orgManager;
         private UserManager<AppUser> _userManager;
+        private readonly IOrgUserRepo _orgUsers;
+        private readonly IDeviceRepositoryManager _provisioningRepoManager;
 
         public AppsDeviceManagementController(IDeviceRepositoryManager repoManager, IDeviceManager deviceManager,
-            IOrganizationManager orgManager, UserManager<AppUser> userManager, IAdminLogger logger) : base(repoManager, userManager, logger)
+            IOrganizationManager orgManager, UserManager<AppUser> userManager, IAdminLogger logger, IOrgUserRepo orgUsers) : base(repoManager, userManager, logger)
         {
             _orgManager = orgManager ?? throw new ArgumentNullException(nameof(orgManager));
             _deviceManager = deviceManager ?? throw new ArgumentNullException(nameof(deviceManager));
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
+            _orgUsers = orgUsers ?? throw new ArgumentNullException(nameof(orgUsers));
+            _provisioningRepoManager = repoManager ?? throw new ArgumentNullException(nameof(repoManager));
         }
 
         /// <summary>
@@ -389,87 +394,12 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
         /// <param name="newuser">A new user to be added as a device</param>
         /// <param name="replace"></param>
         /// <returns>App User</returns>
-        [OrgAdmin]
+        // Delegated provisioning uses the authenticated, instance-bound runtime service account.
         [HttpPost("/clientapi/device/userdevice")]
-        public async Task<InvokeResult<AppUser>> AddDeviceUser([FromBody] DeviceUserRegistrationRequest newuser, bool replace = false)
+        public Task<InvokeResult<AppUser>> AddDeviceUser([FromBody] DeviceUserRegistrationRequest newuser, bool replace = false)
         {
-            String userId = Guid.NewGuid().ToId();
-
-            newuser.Device.OwnerUser = EntityHeader.Create(userId, newuser.Email);
-
-            var repo = await GetDeviceRepositoryWithSecretsAsync();
-
-            var addDeviceResult = await _deviceManager.AddDeviceAsync(repo, newuser.Device, replace, OrgEntityHeader, UserEntityHeader);
-            if (!addDeviceResult.Successful)
-            {
-                return InvokeResult<AppUser>.FromInvokeResult(addDeviceResult.ToInvokeResult());
-            }
-
-            var currentOrg = await _orgManager.GetOrganizationAsync(OrgEntityHeader.Id, OrgEntityHeader, UserEntityHeader);
-
-            var appUser = new AppUser()
-            {
-                Id = userId,
-                FirstName = newuser.FirstName,
-                LastName = newuser.LastName,
-                CurrentOrganization = currentOrg.CreateSummary(),
-                Email = $"{repo.Id}-{newuser.Email}",
-                PhoneNumber = newuser.PhoneNumber,
-                UserName = $"{repo.Id}-{newuser.Email}",
-                EmailConfirmed = true,
-                PhoneNumberConfirmed = true,
-                IsAppBuilder = false,
-                IsOrgAdmin = false,
-                IsUserDevice = true,
-                PrimaryDevice = EntityHeader.Create(newuser.Device.Id, newuser.Device.DeviceId),
-                DeviceConfiguration = EntityHeader.Create(newuser.Device.DeviceConfiguration.Id, newuser.Device.DeviceConfiguration.Text),
-                DeviceRepo = EntityHeader.Create(newuser.Device.DeviceRepository.Id, newuser.Device.DeviceRepository.Text),
-                ProfileImage = new ImageDetails()
-                {
-                    Width = 128,
-                    Height = 128,
-                    ImageUrl = "https://bytemaster.blob.core.windows.net/userprofileimages/watermark.png",
-                    Id = "b78ca749a1e64ce59df4aa100050dcc7"
-                }
-            };
-
-
-            SetAuditProperties(appUser);
-            SetOwnedProperties(appUser);
-
-            Console.WriteLine("Device Created  - " + newuser.Device.DeviceId);
-
-            try
-            {
-                var result = await _userManager.CreateAsync(appUser, newuser.Password);
-                if (result.Succeeded)
-                {
-                    var addToOrgResult = await _orgManager.AddUserToOrgAsync(OrgEntityHeader.Id, appUser.Id, OrgEntityHeader, UserEntityHeader);
-                    if (addToOrgResult.Successful)
-                    {
-                        return InvokeResult<AppUser>.Create(appUser);
-                    }
-                    else
-                    {
-                        await _userManager.DeleteAsync(appUser);
-                        return InvokeResult<AppUser>.FromInvokeResult(addToOrgResult);
-                    }
-                }
-                else
-                {
-                    Console.WriteLine("Error creating user - removing device - " + newuser.Device.DeviceId);
-                    var device = await _deviceManager.GetDeviceByDeviceIdAsync(repo, newuser.Device.DeviceId, OrgEntityHeader, UserEntityHeader);
-                    await _deviceManager.DeleteDeviceAsync(repo, device.Result.Id, OrgEntityHeader, UserEntityHeader);
-                    return InvokeResult<AppUser>.FromError(result.Errors.First().Description);
-                }
-            }
-            catch (Exception)
-            {
-                Console.WriteLine("Exception - removing device - " + newuser.Device.DeviceId);
-                var device = await _deviceManager.GetDeviceByDeviceIdAsync(repo, newuser.Device.DeviceId, OrgEntityHeader, UserEntityHeader);
-                await _deviceManager.DeleteDeviceAsync(repo, device.Result.Id, OrgEntityHeader, UserEntityHeader);
-                throw;
-            }
+            return new DeviceUserProvisioning(_provisioningRepoManager, _deviceManager, _orgManager, _userManager, _orgUsers)
+                .ProvisionAsync(User, OrgEntityHeader, UserEntityHeader, null, newuser, replace, true);
         }
     }
 }

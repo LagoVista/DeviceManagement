@@ -19,12 +19,18 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "LagoVista.IoT.DeviceManagem
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "LagoVista.IoT.DeviceManagement.MediaIntegrationTests", "tests\LagoVista.IoT.DeviceManagement.MediaIntegrationTests\LagoVista.IoT.DeviceManagement.MediaIntegrationTests.csproj", "{1940D07B-25E2-46C3-8B64-1E5D9757581D}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "LagoVista.IoT.DeviceManagement.Provisioning.Tests", "tests\LagoVista.IoT.DeviceManagement.Provisioning.Tests\LagoVista.IoT.DeviceManagement.Provisioning.Tests.csproj", "{AC48E021-4F27-4E9D-B471-9D54B94EB3D1}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{AC48E021-4F27-4E9D-B471-9D54B94EB3D1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AC48E021-4F27-4E9D-B471-9D54B94EB3D1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AC48E021-4F27-4E9D-B471-9D54B94EB3D1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AC48E021-4F27-4E9D-B471-9D54B94EB3D1}.Release|Any CPU.Build.0 = Release|Any CPU
 		{E8B55B8C-7D4A-4149-9065-C8AEE8223E06}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{E8B55B8C-7D4A-4149-9065-C8AEE8223E06}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E8B55B8C-7D4A-4149-9065-C8AEE8223E06}.Release|Any CPU.ActiveCfg = Release|Any CPU

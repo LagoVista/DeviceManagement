@@ -156,8 +156,6 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
         // our security check there.  Likely revisit repo in the futurue.
         public async Task<DeviceRepository> GetDeviceRepositoryWithSecretsAsync(string repoId, EntityHeader org, EntityHeader user, String pin = null, bool anonymous = false)
         {
-            var sw = Stopwatch.StartNew();
-
             var deviceRepo = await _deviceRepositoryRepo.GetDeviceRepositoryAsync(repoId);
 
             // If we are passing in a PIN, we are not expecting to have info in the claims so we can use this authorize method.
@@ -167,6 +165,12 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
                 if (deviceRepo.OwnerOrganization.Id != org.Id)
                     throw new UnauthorizedAccessException("Org mismatch.");
 
+            return await RestoreDeviceRepositorySecretsAsync(deviceRepo, org, user);
+        }
+
+        private async Task<DeviceRepository> RestoreDeviceRepositorySecretsAsync(DeviceRepository deviceRepo, EntityHeader org, EntityHeader user)
+        {
+            var sw = Stopwatch.StartNew();
             if (deviceRepo.RepositoryType.Value != RepositoryTypes.Local)
             {
                 var getSettingsResult = await _secureStorage.GetSecretAsync(org, deviceRepo.PEMStorageSettingsSecureId, user);
@@ -627,11 +631,40 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             return InvokeResult.Success;
         }
 
+        // Provisioning is a write boundary: public-read and system-org exceptions do not
+        // authorize account creation. Resolve the authoritative repository before restoring secrets.
+        public async Task<DeviceRepository> GetDeviceRepositoryForDeviceUserAsync(string repoId, string instanceId, EntityHeader org, EntityHeader user)
+        {
+            if (EntityHeader.IsNullOrEmpty(org) || EntityHeader.IsNullOrEmpty(user) ||
+                (String.IsNullOrWhiteSpace(repoId) && String.IsNullOrWhiteSpace(instanceId)))
+                throw new UnauthorizedAccessException("Device-user provisioning requires an authorized repository.");
+
+            var byInstance = !String.IsNullOrWhiteSpace(instanceId);
+            var deviceRepo = byInstance
+                ? await _deviceRepositoryRepo.GetDeviceRepositoryForInstanceAsync(instanceId)
+                : await _deviceRepositoryRepo.GetDeviceRepositoryAsync(repoId);
+
+            if (deviceRepo == null || deviceRepo.IsDeleted == true ||
+                !String.Equals(deviceRepo.OwnerOrganization?.Id, org.Id, StringComparison.OrdinalIgnoreCase) ||
+                (!String.IsNullOrWhiteSpace(repoId) && !String.Equals(deviceRepo.Id.ToString(), repoId, StringComparison.OrdinalIgnoreCase)) ||
+                (byInstance && !String.Equals(deviceRepo.Instance?.Id, instanceId, StringComparison.OrdinalIgnoreCase)))
+                throw new UnauthorizedAccessException("Device repository does not match the authorized organization or instance.");
+
+            await AuthorizeAsync(deviceRepo, AuthorizeResult.AuthorizeActions.Read, user, org);
+            return byInstance
+                ? await RestoreInstanceRepositorySecretsAsync(deviceRepo, org, user)
+                : await RestoreDeviceRepositorySecretsAsync(deviceRepo, org, user);
+        }
+
         public async Task<DeviceRepository> GetDeviceRepositoryForInstanceAsync(string instanceId, EntityHeader org, EntityHeader user)
         {
             var deviceRepo = await _deviceRepositoryRepo.GetDeviceRepositoryForInstanceAsync(instanceId);
             await AuthorizeAsync(deviceRepo, AuthorizeResult.AuthorizeActions.Read, user, org);
+            return await RestoreInstanceRepositorySecretsAsync(deviceRepo, org, user);
+        }
 
+        private async Task<DeviceRepository> RestoreInstanceRepositorySecretsAsync(DeviceRepository deviceRepo, EntityHeader org, EntityHeader user)
+        {
             if (deviceRepo.RepositoryType.Value != RepositoryTypes.Local)
             {
                 if (!string.IsNullOrEmpty(deviceRepo.SensorArchiveStorageSettingsSecureId))

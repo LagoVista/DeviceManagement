@@ -52,15 +52,17 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
         private readonly ITimeZoneServices _timeZoneServices;
         private readonly ILocalizationService _localizationService;
         private readonly UserManager<AppUser> _userManager;
+        private readonly IOrgUserRepo _orgUsers;
         
         public DeviceManagementController(IDeviceRepositoryManager repoManager, IDistributionManager distroManager, IDeviceManager deviceManager, IDeviceOwnerManager deviceOwnerManager, IRemoteConfigurationManager remoteConfigMgr,
-                                          ILocalizationService localizationService, ITimeZoneServices timeZoneServices, IOrganizationManager orgManager, UserManager<AppUser> userManager, IAdminLogger logger) : base(userManager, logger)
+                                          ILocalizationService localizationService, ITimeZoneServices timeZoneServices, IOrganizationManager orgManager, UserManager<AppUser> userManager, IAdminLogger logger, IOrgUserRepo orgUsers) : base(userManager, logger)
         {
             _orgManager = orgManager ?? throw new ArgumentNullException(nameof(orgManager));
             _deviceManager = deviceManager ?? throw new ArgumentNullException(nameof(deviceManager));
             _deviceOwnerManager = deviceOwnerManager ?? throw new ArgumentNullException(nameof(deviceOwnerManager));
             _repoManager = repoManager ?? throw new ArgumentNullException(nameof(repoManager));
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
+            _orgUsers = orgUsers ?? throw new ArgumentNullException(nameof(orgUsers));
             _remoteConfigurationManager = remoteConfigMgr ?? throw new ArgumentNullException(nameof(distroManager));
             _distroManager = distroManager ?? throw new ArgumentNullException(nameof(distroManager));
             _localizationService = localizationService ?? throw new ArgumentNullException(nameof(localizationService));
@@ -1110,85 +1112,10 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
         /// <returns>App User</returns>
         [OrgAdmin]
         [HttpPost("/api/device/{devicerepoid}/userdevice")]
-        public async Task<InvokeResult<AppUser>> AddDeviceUser(string devicerepoid, [FromBody] DeviceUserRegistrationRequest newuser, bool overwrite = false)
+        public Task<InvokeResult<AppUser>> AddDeviceUser(string devicerepoid, [FromBody] DeviceUserRegistrationRequest newuser, bool overwrite = false)
         {
-            String userId = Guid.NewGuid().ToId();
-
-            newuser.Device.OwnerUser = EntityHeader.Create(userId, newuser.Email);
-
-            var repo = await _repoManager.GetDeviceRepositoryWithSecretsAsync(newuser.Device.DeviceRepository.Id, OrgEntityHeader, UserEntityHeader);
-
-            var addDeviceResult = await _deviceManager.AddDeviceAsync(repo, newuser.Device, overwrite, OrgEntityHeader, UserEntityHeader);
-            if (!addDeviceResult.Successful)
-            {
-                return InvokeResult<AppUser>.FromInvokeResult(addDeviceResult.ToInvokeResult());
-            }
-
-            var currentOrg = await _orgManager.GetOrganizationAsync(OrgEntityHeader.Id, OrgEntityHeader, UserEntityHeader);
-
-            var appUser = new AppUser()
-            {
-                Id = userId,
-                FirstName = newuser.FirstName,
-                LastName = newuser.LastName,
-                CurrentOrganization = currentOrg.CreateSummary(),
-                Email = $"{devicerepoid}-{newuser.Email}",
-                PhoneNumber = newuser.PhoneNumber,
-                UserName = $"{devicerepoid}-{newuser.Email}",
-                EmailConfirmed = true,
-                PhoneNumberConfirmed = true,
-                IsAppBuilder = false,
-                IsOrgAdmin = false,
-                IsUserDevice = true,
-                PrimaryDevice = EntityHeader.Create(newuser.Device.Id, newuser.Device.DeviceId),
-                DeviceConfiguration = EntityHeader.Create(newuser.Device.DeviceConfiguration.Id, newuser.Device.DeviceConfiguration.Text),
-                DeviceRepo = EntityHeader.Create(newuser.Device.DeviceRepository.Id, newuser.Device.DeviceRepository.Text),
-                ProfileImage = new ImageDetails()
-                {
-                    Width = 128,
-                    Height = 128,
-                    ImageUrl = "https://bytemaster.blob.core.windows.net/userprofileimages/watermark.png",
-                    Id = "b78ca749a1e64ce59df4aa100050dcc7"
-                }
-            };
-
-
-            SetAuditProperties(appUser);
-            SetOwnedProperties(appUser);
-
-            Console.WriteLine("Device Created  - " + newuser.Device.DeviceId);
-
-            try
-            {
-                var result = await _userManager.CreateAsync(appUser, newuser.Password);
-                if (result.Succeeded)
-                {
-                    var addToOrgResult = await _orgManager.AddUserToOrgAsync(OrgEntityHeader.Id, appUser.Id, OrgEntityHeader, UserEntityHeader);
-                    if (addToOrgResult.Successful)
-                    {
-                        return InvokeResult<AppUser>.Create(appUser);
-                    }
-                    else
-                    {
-                        await _userManager.DeleteAsync(appUser);
-                        return InvokeResult<AppUser>.FromInvokeResult(addToOrgResult);
-                    }
-                }
-                else
-                {
-                    Console.WriteLine("Error creating user - removing device - " + newuser.Device.DeviceId);
-                    var device = await _deviceManager.GetDeviceByDeviceIdAsync(repo, newuser.Device.DeviceId, OrgEntityHeader, UserEntityHeader);
-                    await _deviceManager.DeleteDeviceAsync(repo, device.Result.Id, OrgEntityHeader, UserEntityHeader);
-                    return InvokeResult<AppUser>.FromError(result.Errors.First().Description);
-                }
-            }
-            catch (Exception)
-            {
-                Console.WriteLine("Exception - removing device - " + newuser.Device.DeviceId);
-                var device = await _deviceManager.GetDeviceByDeviceIdAsync(repo, newuser.Device.DeviceId, OrgEntityHeader, UserEntityHeader);
-                await _deviceManager.DeleteDeviceAsync(repo, device.Result.Id, OrgEntityHeader, UserEntityHeader);
-                throw;
-            }
+            return new DeviceUserProvisioning(_repoManager, _deviceManager, _orgManager, _userManager, _orgUsers)
+                .ProvisionAsync(User, OrgEntityHeader, UserEntityHeader, devicerepoid, newuser, overwrite, false);
         }
 
         [AllowAnonymous]

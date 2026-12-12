@@ -150,7 +150,17 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
         //    return InvokeResult.Success;
         //}
 
-        public async Task<InvokeResult<Device>> AddDeviceAsync(DeviceRepository deviceRepo, Device device, bool reassign, EntityHeader org, EntityHeader user)
+        public Task<InvokeResult<Device>> AddDeviceAsync(DeviceRepository deviceRepo, Device device, bool reassign, EntityHeader org, EntityHeader user)
+            => AddDeviceCoreAsync(deviceRepo, device, reassign, org, user, null, null);
+
+        public Task<InvokeResult<Device>> ReplaceDeviceForUserAsync(DeviceRepository deviceRepo, Device device, string expectedDeviceId, string expectedOwnerId, EntityHeader org, EntityHeader user)
+        {
+            if (String.IsNullOrWhiteSpace(expectedDeviceId) || String.IsNullOrWhiteSpace(expectedOwnerId))
+                return Task.FromResult(InvokeResult<Device>.FromError("Existing device and owner are required for replacement."));
+            return AddDeviceCoreAsync(deviceRepo, device, true, org, user, expectedDeviceId, expectedOwnerId);
+        }
+
+        private async Task<InvokeResult<Device>> AddDeviceCoreAsync(DeviceRepository deviceRepo, Device device, bool reassign, EntityHeader org, EntityHeader user, string expectedDeviceId, string expectedOwnerId)
         {
             var timeStamp = UtcTimestamp.Now;
 
@@ -194,7 +204,8 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
 
             ValidationCheck(device, Actions.Create);
 
-            if (!String.IsNullOrEmpty(device.DevicePin))
+            // Replacement retains the persisted PIN and does not allocate an unused secret.
+            if (expectedDeviceId == null && !String.IsNullOrEmpty(device.DevicePin))
             {
                 var pinAddResult = await _secureStorage.AddSecretAsync(org, device.DevicePin);
                 device.DevicePinSecureid = pinAddResult.Result;
@@ -204,6 +215,19 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             var repo = GetRepo(deviceRepo);
 
             var existingDeviceResult = await GetDeviceByDeviceIdAsync(deviceRepo, device.DeviceId, org, user);
+            if (expectedDeviceId != null)
+            {
+                var persisted = existingDeviceResult?.Result;
+                if (existingDeviceResult?.Successful != true || persisted == null ||
+                    persisted.IsDeleted == true ||
+                    !String.Equals(persisted.Id.ToString(), expectedDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(persisted.OwnerUser?.Id, expectedOwnerId, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(persisted.OwnerOrganization?.Id, org.Id, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(persisted.DeviceRepository?.Id, deviceRepo.Id.ToString(), StringComparison.OrdinalIgnoreCase))
+                    return InvokeResult<Device>.FromError("The existing device or its ownership changed; replacement was not performed.");
+
+                await AuthorizeAsync(persisted, AuthorizeActions.Update, user, org);
+            }
             if (existingDeviceResult != null && existingDeviceResult.Successful)
             {
                 var existingDevice = existingDeviceResult.Result;

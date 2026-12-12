@@ -24,6 +24,7 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
     {
         Task<InvokeResult<DeviceRepository>> ResetConnectionSettingsAsync(string repoId, EntityHeader org, EntityHeader user);
         Task<DeviceRepository> GetDeviceRepositoryForInstanceAsync(string instanceId, EntityHeader org, EntityHeader user);
+        Task<DeviceRepository> GetDeviceRepositoryForDeviceUserAsync(string repoId, string instanceId, EntityHeader org, EntityHeader user);
         Task<InvokeResult> AddDeviceRepositoryAsync(DeviceRepository deviceRepo, EntityHeader org, EntityHeader user);
         Task<InvokeResult> UpdateDeviceRepositoryAsync(DeviceRepository deviceRepo, EntityHeader org, EntityHeader user);
         Task<DependentObjectCheckResult> CheckInUseAsync(string deviceRepoId, EntityHeader org, EntityHeader user);
