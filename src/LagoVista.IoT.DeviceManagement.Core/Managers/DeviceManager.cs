@@ -650,6 +650,13 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
                 return InvokeResult<Device>.FromError($"Could ont find device with id: {id}");
             }
 
+            if (device.IsDeleted == true || deviceRepo.IsDeleted == true || String.IsNullOrWhiteSpace(enteredPin) ||
+                !String.Equals(device.Id.ToString(), id, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(device.OwnerOrganization?.Id, org.Id, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(deviceRepo.OwnerOrganization?.Id, org.Id, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(device.DeviceRepository?.Id, deviceRepo.Id.ToString(), StringComparison.OrdinalIgnoreCase))
+                return InvokeResult<Device>.FromError("Device is not available.");
+
             if (string.IsNullOrEmpty(device.Name))
             {
                 device.Name = device.DeviceId;
@@ -670,7 +677,7 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             var devicePin = await _secureStorage.GetSecretAsync(org, device.DevicePinSecureid, user);
             timings.Add(new ResultTiming() { Key = "Get Secret", Ms = sw.Elapsed.TotalMilliseconds });
 
-            if (devicePin.Result != enteredPin)
+            if (!devicePin.Successful || String.IsNullOrEmpty(devicePin.Result) || devicePin.Result != enteredPin)
             {
                 Logger.Trace($"[DeviceManager__GetDeviceByIdWithPinAsync] invalid pin: {id}.");
                 return InvokeResult<Device>.FromError("Invalid PIN.");
