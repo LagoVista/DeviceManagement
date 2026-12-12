@@ -22,6 +22,10 @@ namespace LagoVista.IoT.DeviceManagement.MediaIntegrationTests.MediaTests
 
         private static DeviceRepository GetTestDeviceRepo()
         {
+            if (System.String.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("AZUREACCOUNTID")) ||
+                System.String.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("AZUREACCESSKEY")))
+                Assert.Inconclusive("Media integration requires AZUREACCOUNTID and AZUREACCESSKEY.");
+
             var deviceRepo = new DeviceRepository()
             {
                 DeviceArchiveStorageSettings = new ConnectionSettings()
@@ -30,7 +34,7 @@ namespace LagoVista.IoT.DeviceManagement.MediaIntegrationTests.MediaTests
                     AccessKey = System.Environment.GetEnvironmentVariable("AZUREACCESSKEY"),
                 },
                 Key = "defaultrepo",
-                Id = "784128c7cc214a4ca80957c2334a00c1"
+                Id = "784128C7CC214A4CA80957C2334A00C1"
             };
 
             return deviceRepo;
@@ -41,7 +45,7 @@ namespace LagoVista.IoT.DeviceManagement.MediaIntegrationTests.MediaTests
         {
             var mock = new Mock<IDeviceArchiveReportUtils>();
             var itemRepo = new DeviceMediaItemRepo(new AdminLogger(new Utils.LogWriter()));
-            var items = await itemRepo.GetMediaItemsForDeviceAsync(GetTestDeviceRepo(), "A79528c7cc214a4ca80957c2334a0033", new LagoVista.Core.Models.UIMetaData.ListRequest() { });
+            var items = await itemRepo.GetMediaItemsForDeviceAsync(GetTestDeviceRepo(), "A79528C7CC214A4CA80957C2334A0033", new LagoVista.Core.Models.UIMetaData.ListRequest() { });
             Assert.IsTrue(items.Successful);
         }
     }

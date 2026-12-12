@@ -44,6 +44,33 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
             user != null && user.IsDeleted != true && !user.IsAccountDisabled && !user.IsAnonymous &&
             user.EmailConfirmed && user.LoginType == LoginTypes.AppUser;
 
+        // Retain the established response type without returning persisted Identity or MFA secrets.
+        private static AppUser ProvisionedUserResponse(AppUser user) => new AppUser
+        {
+            Id = user.Id,
+            Name = user.Name,
+            FirstName = user.FirstName,
+            LastName = user.LastName,
+            UserName = user.UserName,
+            Email = user.Email,
+            PhoneNumber = user.PhoneNumber,
+            EmailConfirmed = user.EmailConfirmed,
+            PhoneNumberConfirmed = user.PhoneNumberConfirmed,
+            LoginType = user.LoginType,
+            IsUserDevice = user.IsUserDevice,
+            CurrentOrganization = user.CurrentOrganization,
+            OwnerOrganization = user.OwnerOrganization,
+            OwnerUser = user.OwnerUser,
+            PrimaryDevice = user.PrimaryDevice,
+            DeviceConfiguration = user.DeviceConfiguration,
+            DeviceRepo = user.DeviceRepo,
+            ProfileImage = user.ProfileImage,
+            CreatedBy = user.CreatedBy,
+            CreationDate = user.CreationDate,
+            LastUpdatedBy = user.LastUpdatedBy,
+            LastUpdatedDate = user.LastUpdatedDate
+        };
+
         private async Task<OrgUser> GetMembershipAsync(EntityHeader org, string userId)
         {
             var member = await _memberships.GetOrgUserAsync(org.Id, userId);
@@ -104,8 +131,10 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
             device.LastUpdatedBy = actor;
 
             var existingResult = await _devices.GetDeviceByDeviceIdAsync(repo, device.DeviceId, org, actor);
-            if (existingResult != null && (!existingResult.Successful || existingResult.Result == null))
+            if (existingResult != null && !existingResult.Successful)
                 return InvokeResult<AppUser>.FromInvokeResult(existingResult.ToInvokeResult());
+            if (existingResult != null && existingResult.Result == null)
+                return InvokeResult<AppUser>.FromError("Device lookup returned an unexpected result.");
 
             var existing = existingResult?.Result;
             if (existing != null)
@@ -121,6 +150,7 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
 
                 var owner = await _users.FindByIdAsync(existing.OwnerUser.Id);
                 if (!IsActive(owner) || !owner.IsUserDevice || owner.IsRuntimeuser ||
+                    owner.IsSystemAdmin || owner.IsOrgAdmin || owner.IsAppBuilder ||
                     !Same(owner.Id.ToString(), existing.OwnerUser.Id) ||
                     !Same(owner.CurrentOrganization?.Id.ToString(), org.Id) ||
                     !Same(owner.UserName, scopedEmail) || !Same(owner.PrimaryDevice?.Id, existing.Id.ToString()) ||
@@ -134,7 +164,7 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
                     owner.Id.ToString(), org, actor);
                 if (!replacement.Successful)
                     return InvokeResult<AppUser>.FromInvokeResult(replacement.ToInvokeResult());
-                return InvokeResult<AppUser>.Create(owner);
+                return InvokeResult<AppUser>.Create(ProvisionedUserResponse(owner));
             }
 
             var currentOrg = await _organizations.GetOrganizationAsync(org.Id, org, actor);
@@ -218,7 +248,7 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
                 return InvokeResult<AppUser>.FromInvokeResult(enrollment);
             }
 
-            return InvokeResult<AppUser>.Create(appUser);
+            return InvokeResult<AppUser>.Create(ProvisionedUserResponse(appUser));
         }
     }
 }

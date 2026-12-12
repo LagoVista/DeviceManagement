@@ -163,7 +163,7 @@ namespace LagoVista.IoT.DeviceManagement.Provisioning.Tests
             Assert.AreNotEqual(submittedId, f.CreatedDeviceId);
             Assert.AreEqual(f.CreatedDeviceId, f.CreatedUser.PrimaryDevice.Id);
             Assert.AreEqual(RepoId, f.CreatedUser.DeviceRepo.Id);
-            Assert.AreEqual(RepoId + "-" + f.Request.Email, f.CreatedUser.UserName);
+            Assert.AreEqual((RepoId + "-" + f.Request.Email).ToUpperInvariant(), f.CreatedUser.UserName);
             Assert.IsFalse(f.CreatedUser.IsOrgAdmin);
             Assert.IsFalse(f.CreatedUser.IsSystemAdmin);
             Assert.IsTrue(f.CreatedUser.IsUserDevice);
@@ -232,9 +232,19 @@ namespace LagoVista.IoT.DeviceManagement.Provisioning.Tests
         {
             var f = new Fixture();
             var owner = f.Existing();
+            owner.PasswordHash = "synthetic-hash";
+            owner.SecurityStamp = "synthetic-stamp";
+            owner.AuthenticatorKey = "synthetic-mfa";
+            owner.RecoveryCodes = "synthetic-recovery";
             var result = await f.Run(replace: true);
             Assert.IsTrue(result.Successful, result.ErrorMessage);
-            Assert.AreSame(owner, result.Result);
+            Assert.AreEqual(owner.Id, result.Result.Id);
+            Assert.AreNotSame(owner, result.Result);
+            Assert.IsNull(result.Result.PasswordHash);
+            Assert.IsNull(result.Result.SecurityStamp);
+            Assert.IsNull(result.Result.AuthenticatorKey);
+            Assert.IsNull(result.Result.RecoveryCodes);
+            Assert.AreEqual("synthetic-hash", owner.PasswordHash);
             f.Devices.Verify(d => d.ReplaceDeviceForUserAsync(f.Repo, It.Is<Device>(v => v.Id.ToString() == ExistingId && v.OwnerUser.Id == OwnerId),
                 ExistingId, OwnerId, It.IsAny<EntityHeader>(), It.IsAny<EntityHeader>()), Times.Once);
             f.Users.Verify(u => u.CreateAsync(It.IsAny<AppUser>(), It.IsAny<string>()), Times.Never);

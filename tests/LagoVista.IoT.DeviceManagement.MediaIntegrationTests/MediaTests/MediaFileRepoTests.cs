@@ -31,6 +31,10 @@ namespace LagoVista.IoT.DeviceManagement.MediaIntegrationTests.MediaTests
 
         private static DeviceRepository GetTestDeviceRepo()
         {
+            if (String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DEV_TS_STORAGE_ACCOUNT_ID")) ||
+                String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DEV_TS_STORAGE_ACCOUNT_ACCESS_KEY")))
+                Assert.Inconclusive("Media integration requires DEV_TS_STORAGE_ACCOUNT_ID and DEV_TS_STORAGE_ACCOUNT_ACCESS_KEY.");
+
             var deviceRepo = new DeviceRepository()
             {
                 DeviceArchiveStorageSettings = CloudStorage.Utils.TestConnections.DevTableStorageDB,
