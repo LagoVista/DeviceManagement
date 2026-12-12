@@ -267,10 +267,12 @@ namespace LagoVista.IoT.DeviceManagement.Rest.Controllers
         /// <param name="devicerepoid">Device Repository Id</param>
         /// <param name="deviceid"></param>
         /// <returns></returns>
+        [OrgAdmin]
         [HttpGet("/api/devices/{devicerepoid}/device/{deviceid}/owners")]
         public async Task<ListResponse<DeviceOwnerUser>> GetDevicesOwnersForDeviceRepo(string devicerepoid, string deviceid)
         {
-            var repo = await _repoManager.GetDeviceRepositoryWithSecretsAsync(devicerepoid, OrgEntityHeader, UserEntityHeader);
+            await DeviceOwnerAdministration.RequireAdminAsync(User, OrgEntityHeader, UserEntityHeader, _userManager, _orgUsers);
+            var repo = await _repoManager.GetDeviceRepositoryForDeviceUserAsync(devicerepoid, null, OrgEntityHeader, UserEntityHeader);
             return await _deviceOwnerManager.GetOwnersForDeviceAsync(repo, deviceid, GetListRequestFromHeader(), OrgEntityHeader, UserEntityHeader);
         }
 

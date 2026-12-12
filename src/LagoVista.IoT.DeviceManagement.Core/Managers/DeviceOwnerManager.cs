@@ -1,3 +1,4 @@
+using LagoVista.Core;
 using LagoVista.Core.Models;
 using LagoVista.Core.Models.UIMetaData;
 using LagoVista.Core.Validation;
@@ -34,13 +35,21 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             if (owner == null)
                 return InvokeResult.FromError("Device owner is required.");
 
-            if (EntityHeader.IsNullOrEmpty(org))
-                return InvokeResult.FromError("Organization is required.");
+            if (EntityHeader.IsNullOrEmpty(org) || EntityHeader.IsNullOrEmpty(user))
+                return InvokeResult.FromError("Organization and actor are required.");
+
+            if (owner.Devices?.Count > 0)
+                return InvokeResult.FromError("Device ownership must be assigned using the ownership operation.");
 
             if (!EntityHeader.IsNullOrEmpty(owner.OwnerOrganization) && owner.OwnerOrganization.Id != org.Id)
                 return InvokeResult.FromError("Device owner organization does not match the current organization.");
 
             owner.OwnerOrganization = org;
+            owner.IsPublic = false;
+            owner.IsDeleted = false;
+            owner.Password = null;
+            owner.PasswordConfirm = null;
+            owner.PasswordHash = null;
             return await _deviceOwnerRepo.AddUserAsync(owner);
         }
 
@@ -73,20 +82,26 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             if (!existing.Successful)
                 return existing.ToInvokeResult();
 
-            owner.OwnerOrganization = existing.Result.OwnerOrganization;
-            return await _deviceOwnerRepo.UpdateUserAsync(owner);
+            // Profile updates cannot establish device ownership, change login identity,
+            // rewrite persisted audit/tenant fields, or set credentials.
+            var stored = existing.Result;
+            stored.FirstName = owner.FirstName;
+            stored.LastName = owner.LastName;
+            stored.EmailAddress = owner.EmailAddress;
+            stored.Name = $"{stored.FirstName} {stored.LastName}".Trim();
+            stored.LastUpdatedBy = user;
+            stored.LastUpdatedDate = UtcTimestamp.Now;
+            return await _deviceOwnerRepo.UpdateUserAsync(stored);
         }
 
         public async Task<ListResponse<DeviceOwnerUserSummary>> GetOwnersAsync(ListRequest listRequest, EntityHeader org, EntityHeader user)
         {
+            if (EntityHeader.IsNullOrEmpty(org) || EntityHeader.IsNullOrEmpty(user))
+                return ListResponse<DeviceOwnerUserSummary>.FromError("Organization and actor are required.");
+
             var response = await _deviceOwnerRepo.GetAllAsync(listRequest);
             if (!response.Successful)
                 return response;
-
-            response.Model = response.Model.Where(summary =>
-            {
-                return true;
-            }).ToArray();
 
             // GetAllAsync returns summary projections without organization data. Resolve each
             // summary before returning it so organization boundaries remain enforced here.
@@ -94,7 +109,7 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             foreach (var summary in response.Model)
             {
                 var owner = await _deviceOwnerRepo.FindByIdAsync(summary.Id);
-                if (owner != null && !EntityHeader.IsNullOrEmpty(owner.OwnerOrganization) && owner.OwnerOrganization.Id == org.Id)
+                if (owner != null && owner.IsDeleted != true && Same(owner.OwnerOrganization?.Id, org.Id))
                     authorized.Add(summary);
             }
 
@@ -105,11 +120,22 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
 
         public async Task<ListResponse<DeviceOwnerUser>> GetOwnersForDeviceAsync(DeviceRepository deviceRepo, string deviceId, ListRequest listRequest, EntityHeader org, EntityHeader user)
         {
-            var device = await _deviceManager.GetDeviceByIdAsync(deviceRepo, deviceId, org, user);
+            var device = await GetAuthorizedDeviceAsync(deviceRepo, deviceId, org, user);
             if (!device.Successful)
                 return ListResponse<DeviceOwnerUser>.FromError(device.Errors.FirstOrDefault()?.Message ?? "Device could not be loaded.");
 
-            return await _deviceOwnerRepo.GetDeviceOwnersForDeviceAsync(deviceId, listRequest);
+            var response = await _deviceOwnerRepo.GetDeviceOwnersForDeviceAsync(deviceId, listRequest);
+            if (!response.Successful) return response;
+
+            // The repository searches device id across tenants; only return a matching
+            // association for this exact repository and persisted current owner.
+            response.Model = response.Model.Where(owner => owner != null && owner.IsDeleted != true &&
+                Same(owner.OwnerOrganization?.Id, org.Id) &&
+                Same(device.Result.DeviceOwner?.Id, owner.Id.ToString()) &&
+                owner.Devices?.Any(association => MatchesDevice(association, device.Result)) == true)
+                .Select(SafeOwnerResponse).ToArray();
+            response.RecordCount = response.Model.Count();
+            return response;
         }
 
         public async Task<InvokeResult<DeviceOwnerDevices[]>> GetDevicesForOwnerAsync(string ownerId, EntityHeader org, EntityHeader user)
@@ -127,31 +153,39 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             if (!ownerResult.Successful)
                 return ownerResult.ToInvokeResult();
 
-            var deviceResult = await _deviceManager.GetDeviceByIdAsync(deviceRepo, deviceId, org, user);
+            var deviceResult = await GetAuthorizedDeviceAsync(deviceRepo, deviceId, org, user);
             if (!deviceResult.Successful)
                 return deviceResult.ToInvokeResult();
 
             var device = deviceResult.Result;
             var owner = ownerResult.Result;
 
+            DeviceOwnerUser previousOwnerToRemove = null;
+            DeviceOwnerDevices previousAssociationToRemove = null;
             if (!EntityHeader.IsNullOrEmpty(device.DeviceOwner) && device.DeviceOwner.Id != owner.Id)
             {
                 if (!replaceExisting)
                     return InvokeResult.FromError("Device is already owned.");
 
                 var previousOwner = await _deviceOwnerRepo.FindByIdAsync(device.DeviceOwner.Id);
-                if (previousOwner != null && previousOwner.OwnerOrganization?.Id == org.Id)
-                {
-                    var previousAssociation = previousOwner.Devices?.FirstOrDefault(item => item.Device?.Id == device.Id);
-                    if (previousAssociation != null)
-                        await _deviceOwnerRepo.RemoveOwnedDeviceAsync(org.Id, previousOwner.Id, previousAssociation.Id);
-                }
+                if (previousOwner == null || previousOwner.IsDeleted == true || !Same(previousOwner.OwnerOrganization?.Id, org.Id))
+                    return InvokeResult.FromError("The existing device owner must be reconciled before replacement.");
+
+                var previousAssociation = previousOwner.Devices?.FirstOrDefault(item => MatchesDevice(item, device));
+                // Retire the previous association only after the replacement is saved.
+                if (previousAssociation != null)
+                    previousAssociationToRemove = previousAssociation;
+                previousOwnerToRemove = previousOwner;
             }
 
-            var association = owner.Devices?.FirstOrDefault(item => item.Device?.Id == device.Id);
+            var association = owner.Devices?.FirstOrDefault(item => MatchesDevice(item, device));
             if (association == null)
             {
+                if (EntityHeader.IsNullOrEmpty(device.DeviceType))
+                    return InvokeResult.FromError("Device type is required for ownership.");
                 var deviceType = await _deviceTypeRepo.GetDeviceTypeAsync(device.DeviceType.Id);
+                if (deviceType == null)
+                    return InvokeResult.FromError("Device type could not be loaded.");
                 association = new DeviceOwnerDevices
                 {
                     Device = device.ToEntityHeader(),
@@ -171,7 +205,13 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             }
 
             device.DeviceOwner = owner.ToEntityHeader();
-            return (await _deviceManager.UpdateDeviceAsync(deviceRepo, device, org, user)).ToInvokeResult();
+            var update = await _deviceManager.UpdateDeviceAsync(deviceRepo, device, org, user);
+            if (!update.Successful) return update.ToInvokeResult();
+
+            if (previousAssociationToRemove != null)
+                await _deviceOwnerRepo.RemoveOwnedDeviceAsync(org.Id, previousOwnerToRemove.Id, previousAssociationToRemove.Id);
+
+            return update.ToInvokeResult();
         }
 
         public async Task<InvokeResult> RemoveOwnerFromDeviceAsync(DeviceRepository deviceRepo, string deviceId, string ownerId, EntityHeader org, EntityHeader user)
@@ -180,21 +220,23 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             if (!ownerResult.Successful)
                 return ownerResult.ToInvokeResult();
 
-            var deviceResult = await _deviceManager.GetDeviceByIdAsync(deviceRepo, deviceId, org, user);
+            var deviceResult = await GetAuthorizedDeviceAsync(deviceRepo, deviceId, org, user);
             if (!deviceResult.Successful)
                 return deviceResult.ToInvokeResult();
 
             var owner = ownerResult.Result;
             var device = deviceResult.Result;
-            var association = owner.Devices?.FirstOrDefault(item => item.Device?.Id == device.Id);
-            if (association != null)
-                await _deviceOwnerRepo.RemoveOwnedDeviceAsync(org.Id, owner.Id, association.Id);
-
+            var association = owner.Devices?.FirstOrDefault(item => MatchesDevice(item, device));
             if (!EntityHeader.IsNullOrEmpty(device.DeviceOwner) && device.DeviceOwner.Id == owner.Id)
             {
                 device.DeviceOwner = null;
-                return (await _deviceManager.UpdateDeviceAsync(deviceRepo, device, org, user)).ToInvokeResult();
+                var update = await _deviceManager.UpdateDeviceAsync(deviceRepo, device, org, user);
+                if (!update.Successful) return update.ToInvokeResult();
             }
+
+            // Allow cleanup of a stale association without clearing another owner's device.
+            if (association != null)
+                await _deviceOwnerRepo.RemoveOwnedDeviceAsync(org.Id, owner.Id, association.Id);
 
             return InvokeResult.Success;
         }
@@ -206,13 +248,23 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
                 return ownerResult.ToInvokeResult();
 
             var owner = ownerResult.Result;
-            foreach (var association in owner.Devices?.ToArray() ?? Array.Empty<DeviceOwnerDevices>())
+            var associations = owner.Devices?.ToArray() ?? Array.Empty<DeviceOwnerDevices>();
+            var repositories = new System.Collections.Generic.List<DeviceRepository>();
+            // Validate all persisted links before making the first removal.
+            foreach (var association in associations)
             {
-                if (association.DeviceRepository == null || association.Device == null)
-                    continue;
+                if (EntityHeader.IsNullOrEmpty(association.DeviceRepository) || EntityHeader.IsNullOrEmpty(association.Device))
+                    return InvokeResult.FromError("An incomplete device association requires reconciliation before deleting the owner.");
 
-                var deviceRepo = await _deviceRepositoryManager.GetDeviceRepositoryWithSecretsAsync(association.DeviceRepository.Id, org, user);
-                var removeResult = await RemoveOwnerFromDeviceAsync(deviceRepo, association.Device.Id, owner.Id, org, user);
+                var repo = await _deviceRepositoryManager.GetDeviceRepositoryForDeviceUserAsync(association.DeviceRepository.Id, null, org, user);
+                var device = await GetAuthorizedDeviceAsync(repo, association.Device.Id, org, user);
+                if (!device.Successful) return device.ToInvokeResult();
+                repositories.Add(repo);
+            }
+            for (var index = 0; index < associations.Length; index++)
+            {
+                var association = associations[index];
+                var removeResult = await RemoveOwnerFromDeviceAsync(repositories[index], association.Device.Id, owner.Id, org, user);
                 if (!removeResult.Successful)
                     return removeResult;
             }
@@ -220,13 +272,53 @@ namespace LagoVista.IoT.DeviceManagement.Core.Managers
             return await _deviceOwnerRepo.DeleteUserAsync(org.Id, owner.Id);
         }
 
+        private static bool Same(string left, string right) =>
+            !String.IsNullOrWhiteSpace(left) && String.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+        private static bool MatchesDevice(DeviceOwnerDevices association, Device device) =>
+            Same(association?.Device?.Id, device.Id.ToString()) &&
+            Same(association.DeviceRepository?.Id, device.DeviceRepository?.Id);
+
+        private async Task<InvokeResult<Device>> GetAuthorizedDeviceAsync(DeviceRepository repo, string deviceId, EntityHeader org, EntityHeader actor)
+        {
+            if (repo == null || repo.IsDeleted == true || EntityHeader.IsNullOrEmpty(org) || EntityHeader.IsNullOrEmpty(actor) ||
+                !Same(repo.OwnerOrganization?.Id, org.Id))
+                return InvokeResult<Device>.FromError("Device repository does not match the current organization.");
+
+            var result = await _deviceManager.GetDeviceByIdAsync(repo, deviceId, org, actor);
+            if (result == null || !result.Successful || result.Result == null || result.Result.IsDeleted == true ||
+                !Same(result.Result.Id.ToString(), deviceId) ||
+                !Same(result.Result.OwnerOrganization?.Id, org.Id) ||
+                !Same(result.Result.DeviceRepository?.Id, repo.Id.ToString()))
+                return InvokeResult<Device>.FromError("Device does not match the authorized repository and organization.");
+
+            return result;
+        }
+
+        public static DeviceOwnerUser SafeOwnerResponse(DeviceOwnerUser owner) => new DeviceOwnerUser
+        {
+            Id = owner.Id, Key = owner.Key, Name = owner.Name, UserName = owner.UserName,
+            FirstName = owner.FirstName, LastName = owner.LastName, EmailAddress = owner.EmailAddress,
+            PhoneNumber = owner.PhoneNumber, IsAnonymous = owner.IsAnonymous,
+            OwnerOrganization = owner.OwnerOrganization, OwnerUser = owner.OwnerUser,
+            Devices = owner.Devices?.ToList() ?? new System.Collections.Generic.List<DeviceOwnerDevices>(),
+            CurrentRepo = owner.CurrentRepo, CurrentDevice = owner.CurrentDevice,
+            CurrentDeviceConfig = owner.CurrentDeviceConfig, CurrentDeviceId = owner.CurrentDeviceId,
+            HomePage = owner.HomePage, MobileHomePage = owner.MobileHomePage,
+            CreatedBy = owner.CreatedBy, CreationDate = owner.CreationDate,
+            LastUpdatedBy = owner.LastUpdatedBy, LastUpdatedDate = owner.LastUpdatedDate
+        };
+
         private async Task<InvokeResult<DeviceOwnerUser>> GetAuthorizedOwnerAsync(Func<Task<DeviceOwnerUser>> loader, EntityHeader org)
         {
+            if (EntityHeader.IsNullOrEmpty(org))
+                return InvokeResult<DeviceOwnerUser>.FromError("Organization is required.");
+
             var owner = await loader();
-            if (owner == null)
+            if (owner == null || owner.IsDeleted == true)
                 return InvokeResult<DeviceOwnerUser>.FromError("Device owner could not be found.");
 
-            if (EntityHeader.IsNullOrEmpty(owner.OwnerOrganization) || owner.OwnerOrganization.Id != org.Id)
+            if (!Same(owner.OwnerOrganization?.Id, org.Id))
                 return InvokeResult<DeviceOwnerUser>.FromError("Device owner organization does not match the current organization.");
 
             return InvokeResult<DeviceOwnerUser>.Create(owner);

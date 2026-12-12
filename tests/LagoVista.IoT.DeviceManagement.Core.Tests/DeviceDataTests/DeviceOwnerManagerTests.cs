@@ -163,13 +163,24 @@ namespace LagoVista.IoT.DeviceManagement.Core.Tests.DeviceDataTests
             update.FirstName = "Updated";
 
             _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(existing);
-            _ownerRepo.Setup(x => x.UpdateUserAsync(update)).ReturnsAsync(InvokeResult.Success);
+            existing.PasswordHash = "synthetic-existing-hash";
+            existing.PhoneNumber = "5550100";
+            existing.Devices.Add(new DeviceOwnerDevices { Id = AssociationId, Device = EntityHeader.Create(DeviceId, "Existing"), DeviceRepository = _repo.ToEntityHeader() });
+            update.PasswordHash = "synthetic-untrusted-hash";
+            update.PhoneNumber = "5550199";
+            update.Devices.Add(new DeviceOwnerDevices { Device = EntityHeader.Create(OtherOwnerId, "Untrusted") });
+            _ownerRepo.Setup(x => x.UpdateUserAsync(existing)).ReturnsAsync(InvokeResult.Success);
 
             var result = await _manager.UpdateOwnerAsync(update, _org, _user);
 
             Assert.IsTrue(result.Successful);
-            Assert.AreEqual(OrgId, update.OwnerOrganization.Id.ToString());
-            _ownerRepo.Verify(x => x.UpdateUserAsync(update), Times.Once);
+            Assert.AreEqual(OrgId, existing.OwnerOrganization.Id.ToString());
+            Assert.AreEqual("Updated", existing.FirstName);
+            Assert.AreEqual("synthetic-existing-hash", existing.PasswordHash);
+            Assert.AreEqual("5550100", existing.PhoneNumber);
+            Assert.AreEqual(AssociationId, existing.Devices[0].Id);
+            _ownerRepo.Verify(x => x.UpdateUserAsync(existing), Times.Once);
+            _ownerRepo.Verify(x => x.UpdateUserAsync(update), Times.Never);
         }
 
         [TestMethod]
@@ -183,6 +194,121 @@ namespace LagoVista.IoT.DeviceManagement.Core.Tests.DeviceDataTests
 
             Assert.IsTrue(result.Successful);
             _ownerRepo.Verify(x => x.DeleteUserAsync(_org.Id, owner.Id), Times.Once);
+        }
+
+        [TestMethod]
+        public async Task ForeignRepositoryDeniedBeforeDeviceLookup()
+        {
+            _repo.OwnerOrganization = EntityHeader.Create(OtherOrgId, "Foreign");
+            var owner = CreateOwner(OwnerId, OrgId);
+            _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(owner);
+            Assert.IsFalse((await _manager.AssignOwnerToDeviceAsync(_repo, DeviceId, OwnerId, true, _org, _user)).Successful);
+            Assert.IsFalse((await _manager.RemoveOwnerFromDeviceAsync(_repo, DeviceId, OwnerId, _org, _user)).Successful);
+            _deviceManager.VerifyNoOtherCalls();
+            _ownerRepo.Verify(x => x.AddOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeviceOwnerDevices>()), Times.Never);
+            _ownerRepo.Verify(x => x.RemoveOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task ForeignPersistedDeviceOrMismatchedRepositoryCannotBeAssignedOrRemoved()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            var device = CreateDevice();
+            device.OwnerOrganization = EntityHeader.Create(OtherOrgId, "Foreign");
+            _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(owner);
+            _deviceManager.Setup(x => x.GetDeviceByIdAsync(_repo, DeviceId, _org, _user, false)).ReturnsAsync(InvokeResult<Device>.Create(device));
+            Assert.IsFalse((await _manager.AssignOwnerToDeviceAsync(_repo, DeviceId, OwnerId, true, _org, _user)).Successful);
+            device.OwnerOrganization = _org;
+            device.DeviceRepository = EntityHeader.Create(OtherOrgId, "Different repository");
+            Assert.IsFalse((await _manager.RemoveOwnerFromDeviceAsync(_repo, DeviceId, OwnerId, _org, _user)).Successful);
+            _ownerRepo.Verify(x => x.AddOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeviceOwnerDevices>()), Times.Never);
+            _ownerRepo.Verify(x => x.RemoveOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _deviceManager.Verify(x => x.UpdateDeviceAsync(It.IsAny<DeviceRepository>(), It.IsAny<Device>(), It.IsAny<EntityHeader>(), It.IsAny<EntityHeader>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task ReplacementRejectsForeignPreviousOwnerWithoutMutation()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            var device = CreateDevice();
+            device.DeviceOwner = EntityHeader.Create(OtherOwnerId, "Previous");
+            _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(owner);
+            _ownerRepo.Setup(x => x.FindByIdAsync(OtherOwnerId)).ReturnsAsync(CreateOwner(OtherOwnerId, OtherOrgId));
+            _deviceManager.Setup(x => x.GetDeviceByIdAsync(_repo, DeviceId, _org, _user, false)).ReturnsAsync(InvokeResult<Device>.Create(device));
+            Assert.IsFalse((await _manager.AssignOwnerToDeviceAsync(_repo, DeviceId, OwnerId, true, _org, _user)).Successful);
+            _ownerRepo.Verify(x => x.AddOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeviceOwnerDevices>()), Times.Never);
+            _ownerRepo.Verify(x => x.RemoveOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _deviceManager.Verify(x => x.UpdateDeviceAsync(It.IsAny<DeviceRepository>(), It.IsAny<Device>(), It.IsAny<EntityHeader>(), It.IsAny<EntityHeader>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task ReplacementFailureRetainsPreviousAssociation()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            var previous = CreateOwner(OtherOwnerId, OrgId);
+            var device = CreateDevice();
+            device.DeviceOwner = previous.ToEntityHeader();
+            previous.Devices.Add(new DeviceOwnerDevices { Id = AssociationId, Device = device.ToEntityHeader(), DeviceRepository = _repo.ToEntityHeader() });
+            _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(owner);
+            _ownerRepo.Setup(x => x.FindByIdAsync(OtherOwnerId)).ReturnsAsync(previous);
+            _deviceManager.Setup(x => x.GetDeviceByIdAsync(_repo, DeviceId, _org, _user, false)).ReturnsAsync(InvokeResult<Device>.Create(device));
+            _deviceTypeRepo.Setup(x => x.GetDeviceTypeAsync(device.DeviceType.Id)).ReturnsAsync(new DeviceType { Product = EntityHeader.Create(ProductId, "Product") });
+            _ownerRepo.Setup(x => x.AddOwnedDeviceAsync(OrgId, OwnerId, It.IsAny<DeviceOwnerDevices>())).ReturnsAsync(owner);
+            _deviceManager.Setup(x => x.UpdateDeviceAsync(_repo, device, _org, _user)).ReturnsAsync(InvokeResult<Device>.FromError("Synthetic failure"));
+            Assert.IsFalse((await _manager.AssignOwnerToDeviceAsync(_repo, DeviceId, OwnerId, true, _org, _user)).Successful);
+            _ownerRepo.Verify(x => x.RemoveOwnedDeviceAsync(OrgId, OtherOwnerId, AssociationId), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task RemoveFailureRetainsAssociation()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            var device = CreateDevice();
+            device.DeviceOwner = owner.ToEntityHeader();
+            owner.Devices.Add(new DeviceOwnerDevices { Id = AssociationId, Device = device.ToEntityHeader(), DeviceRepository = _repo.ToEntityHeader() });
+            _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(owner);
+            _deviceManager.Setup(x => x.GetDeviceByIdAsync(_repo, DeviceId, _org, _user, false)).ReturnsAsync(InvokeResult<Device>.Create(device));
+            _deviceManager.Setup(x => x.UpdateDeviceAsync(_repo, device, _org, _user)).ReturnsAsync(InvokeResult<Device>.FromError("Synthetic failure"));
+            Assert.IsFalse((await _manager.RemoveOwnerFromDeviceAsync(_repo, DeviceId, OwnerId, _org, _user)).Successful);
+            _ownerRepo.Verify(x => x.RemoveOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task RemoveDoesNotTouchAssociationForSameIdInDifferentRepository()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            var device = CreateDevice();
+            device.DeviceOwner = EntityHeader.Create(OtherOwnerId, "Current owner");
+            owner.Devices.Add(new DeviceOwnerDevices { Id = AssociationId, Device = device.ToEntityHeader(), DeviceRepository = EntityHeader.Create(OtherOrgId, "Different repository") });
+            _ownerRepo.Setup(x => x.FindByIdAsync(OwnerId)).ReturnsAsync(owner);
+            _deviceManager.Setup(x => x.GetDeviceByIdAsync(_repo, DeviceId, _org, _user, false)).ReturnsAsync(InvokeResult<Device>.Create(device));
+            Assert.IsTrue((await _manager.RemoveOwnerFromDeviceAsync(_repo, DeviceId, OwnerId, _org, _user)).Successful);
+            _ownerRepo.Verify(x => x.RemoveOwnedDeviceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            _deviceManager.Verify(x => x.UpdateDeviceAsync(It.IsAny<DeviceRepository>(), It.IsAny<Device>(), It.IsAny<EntityHeader>(), It.IsAny<EntityHeader>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task CreateRejectsSubmittedAssociations()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            owner.Devices.Add(new DeviceOwnerDevices { Device = EntityHeader.Create(DeviceId, "Untrusted"), DeviceRepository = _repo.ToEntityHeader() });
+            Assert.IsFalse((await _manager.CreateOwnerAsync(owner, _org, _user)).Successful);
+            _ownerRepo.Verify(x => x.AddUserAsync(It.IsAny<DeviceOwnerUser>()), Times.Never);
+        }
+
+        [TestMethod]
+        public void OwnerResponseDoesNotReturnCredentialMaterialOrMutateStoredOwner()
+        {
+            var owner = CreateOwner(OwnerId, OrgId);
+            owner.PasswordHash = "synthetic-hash";
+            owner.Password = "synthetic-password";
+            owner.PasswordConfirm = "synthetic-confirm";
+            var response = DeviceOwnerManager.SafeOwnerResponse(owner);
+            Assert.AreEqual(owner.Id, response.Id);
+            Assert.IsNull(response.PasswordHash);
+            Assert.IsNull(response.Password);
+            Assert.IsNull(response.PasswordConfirm);
+            Assert.AreEqual("synthetic-hash", owner.PasswordHash);
         }
 
         private static DeviceOwnerUser CreateOwner(string id, string orgId) => new DeviceOwnerUser
@@ -202,6 +328,7 @@ namespace LagoVista.IoT.DeviceManagement.Core.Tests.DeviceDataTests
             Name = "Device One",
             DeviceId = "serial-1",
             DeviceRepository = _repo.ToEntityHeader(),
+            OwnerOrganization = _org,
             DeviceType = EntityHeader<DeviceType>.Create(new DeviceType { Id = DeviceTypeId, Name = "Type One" })
         };
     }
