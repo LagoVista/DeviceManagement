@@ -2,6 +2,7 @@ using LagoVista.AspNetCore.Identity.Managers;
 using LagoVista.Core;
 using LagoVista.Core.Models;
 using LagoVista.Core.Validation;
+using LagoVista.IoT.DeviceManagement.Core;
 using LagoVista.IoT.DeviceManagement.Core.Managers;
 using LagoVista.IoT.DeviceManagement.Core.Models;
 using LagoVista.UserAdmin.Interfaces.Managers;
